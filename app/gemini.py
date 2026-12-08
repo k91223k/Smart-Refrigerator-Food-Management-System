@@ -33,6 +33,13 @@ SCHEMA = {
 }
 
 
+def _detail(r) -> str:
+    try:
+        return str(r.json()["error"]["message"])[:200]
+    except Exception:
+        return r.text[:200]
+
+
 async def recognize(image_bytes: bytes, catalog_names: list[str], mime: str = "image/jpeg") -> str:
     """回傳 Gemini 的 JSON 文字，交給 core.parse_gemini_json 解析。"""
     key = os.environ.get("GEMINI_API_KEY")
@@ -57,12 +64,12 @@ async def recognize(image_bytes: bytes, catalog_names: list[str], mime: str = "i
             r = await c.post(API.format(model=model), headers={"x-goog-api-key": key}, json=body)
     except httpx.HTTPError:
         raise GeminiError("連線辨識服務失敗，請稍後再試。")
-    if r.status_code == 429:
-        raise GeminiError("辨識額度暫時用完（免費額度限制），請稍後再試，或先用文字輸入。")
-    if r.status_code in (400, 403):
-        raise GeminiError("辨識服務拒絕請求，請確認 GEMINI_API_KEY 與模型名稱是否正確。")
     if r.status_code != 200:
-        raise GeminiError(f"辨識服務發生錯誤（{r.status_code}）。")
+        detail = _detail(r)
+        print(f"[gemini] model={model} status={r.status_code} detail={detail}", flush=True)
+        if r.status_code == 429:
+            raise GeminiError("辨識額度暫時用完（免費額度限制），請稍後再試，或先用文字輸入。")
+        raise GeminiError(f"辨識失敗（{r.status_code}，模型：{model}）\n{detail}")
     try:
         return r.json()["candidates"][0]["content"]["parts"][0]["text"]
     except (KeyError, IndexError, ValueError):
