@@ -66,3 +66,11 @@ CREATE TABLE IF NOT EXISTS photos (
 
 CREATE INDEX IF NOT EXISTS idx_inv_user_status ON inventory(user_id, status);
 CREATE INDEX IF NOT EXISTS idx_inv_expiry ON inventory(expiry_date);
+
+-- 待確認清單（照片辨識後，等使用者按「全部入庫」）
+CREATE TABLE IF NOT EXISTS pending_items (
+  user_id    INTEGER PRIMARY KEY REFERENCES users(id),
+  payload    TEXT NOT NULL,              -- JSON：[{name, qty, unit}]
+  source     TEXT NOT NULL DEFAULT 'photo',
+  created_at TEXT DEFAULT (datetime('now'))
+);

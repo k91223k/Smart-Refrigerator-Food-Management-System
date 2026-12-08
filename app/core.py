@@ -10,6 +10,7 @@ DB_PATH = ROOT / "data" / "smartfood.db"
 
 UNITS = "顆|個|瓶|包|盒|條|公斤|公克|kg|斤|克|g|把|片|袋|罐|隻|塊|根|顆"
 ITEM_RE = re.compile(rf"^(?P<name>[\u4e00-\u9fffA-Za-z]+?)\s*(?P<qty>\d+(?:\.\d+)?)\s*(?P<unit>{UNITS})?$")
+QTY_FIRST_RE = re.compile(rf"^(?P<qty>\d+(?:\.\d+)?)\s*(?P<unit>{UNITS})?\s*(?P<name>[\u4e00-\u9fffA-Za-z]+)$")
 PREFIX_RE = re.compile(r"^(我)?(買了|買|入庫|新增|加入)\s*")
 
 
@@ -51,7 +52,7 @@ def parse_quick_add(text: str):
     parts = [p.strip() for p in re.split(r"[、，,；;\n]+", text) if p.strip()]
     items = []
     for p in parts:
-        m = ITEM_RE.match(p)
+        m = ITEM_RE.match(p) or QTY_FIRST_RE.match(p)
         if not m:
             return []  # 任一段解析失敗就整則不處理，避免誤入庫
         items.append({"name": m["name"], "qty": float(m["qty"]), "unit": m["unit"] or ""})
@@ -100,3 +101,66 @@ def list_inventory(conn, user_id):
 
 def fmt_qty(q: float) -> str:
     return str(int(q)) if q == int(q) else str(q)
+
+
+# ---------- 第二步：照片辨識 → 待確認清單 ----------
+import json
+
+
+def parse_gemini_json(text: str, max_items: int = 20):
+    """把 Gemini 回傳的 JSON 文字整理成 [{'name','qty','unit'}]；容錯處理。"""
+    text = text.strip()
+    text = re.sub(r"^```(?:json)?|```$", "", text, flags=re.M).strip()
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError:
+        return []
+    if isinstance(data, dict):
+        data = data.get("items", [])
+    items = []
+    for d in data if isinstance(data, list) else []:
+        if not isinstance(d, dict):
+            continue
+        name = str(d.get("name", "")).strip()
+        if not name:
+            continue
+        try:
+            qty = float(d.get("qty") or 1)
+        except (TypeError, ValueError):
+            qty = 1.0
+        if qty <= 0:
+            qty = 1.0
+        items.append({"name": name, "qty": qty, "unit": str(d.get("unit", "") or "").strip()})
+    return items[:max_items]
+
+
+def catalog_names(conn):
+    return [r["name"] for r in conn.execute("SELECT name FROM food_catalog")]
+
+
+def save_pending(conn, user_id, items, source="photo"):
+    conn.execute("INSERT OR REPLACE INTO pending_items(user_id,payload,source) VALUES (?,?,?)",
+                 (user_id, json.dumps(items, ensure_ascii=False), source))
+    conn.commit()
+
+
+def get_pending(conn, user_id):
+    row = conn.execute("SELECT payload, source FROM pending_items WHERE user_id=?", (user_id,)).fetchone()
+    return (json.loads(row["payload"]), row["source"]) if row else ([], None)
+
+
+def clear_pending(conn, user_id):
+    conn.execute("DELETE FROM pending_items WHERE user_id=?", (user_id,))
+    conn.commit()
+
+
+def remove_pending_item(conn, user_id, index_1based: int):
+    items, source = get_pending(conn, user_id)
+    if not 1 <= index_1based <= len(items):
+        return None
+    removed = items.pop(index_1based - 1)
+    if items:
+        save_pending(conn, user_id, items, source)
+    else:
+        clear_pending(conn, user_id)
+    return removed, items
